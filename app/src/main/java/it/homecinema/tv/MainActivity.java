@@ -147,7 +147,7 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(true);
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
-        s.setUserAgentString(s.getUserAgentString() + " HomeCinemaTV/0.5");
+        s.setUserAgentString(s.getUserAgentString() + " HomeCinemaTV/0.6");
         WebView.setWebContentsDebuggingEnabled(true);
         web.addJavascriptInterface(new Bridge(), "HCTV");
         web.setWebViewClient(new Client());
@@ -507,7 +507,7 @@ public class MainActivity extends Activity {
         public boolean isTv() { return true; }
 
         @JavascriptInterface
-        public String version() { return "0.5"; }
+        public String version() { return "0.6"; }
 
         @JavascriptInterface
         public void openYoutube(String id) {
