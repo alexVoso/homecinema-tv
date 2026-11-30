@@ -139,7 +139,7 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(true);
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
-        s.setUserAgentString(s.getUserAgentString() + " HomeCinemaTV/0.2");
+        s.setUserAgentString(s.getUserAgentString() + " HomeCinemaTV/0.3");
         WebView.setWebContentsDebuggingEnabled(true);
         web.addJavascriptInterface(new Bridge(), "HCTV");
         web.setWebViewClient(new Client());
@@ -368,12 +368,14 @@ public class MainActivity extends Activity {
         private boolean handle(Uri u) {
             if (sameServer(u)) return false;
             if (u != null && u.getScheme() != null && u.getScheme().startsWith("http")) {
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                } catch (Exception e) {
-                    Toast.makeText(MainActivity.this, "Nessuna app per aprire questo link", Toast.LENGTH_LONG).show();
+                String host = u.getHost() == null ? "" : u.getHost().toLowerCase();
+                if (host.contains("primevideo.") || host.contains("amazon.")) {
+                    openExternal(u, "com.amazon.amazonvideo.livingroom");   // app Prime Video, senza scelta del browser
+                } else if (host.contains("youtube.com") || host.equals("youtu.be")) {
+                    openExternal(u, "com.google.android.youtube.tv");        // app YouTube della TV
+                } else {
+                    openExternal(u, null);
                 }
-                return true;
             }
             return true;
         }
@@ -398,6 +400,28 @@ public class MainActivity extends Activity {
         @SuppressWarnings("deprecation")
         public void onReceivedError(WebView v, int code, String desc, String failingUrl) {
             if (failingUrl != null && base != null && failingUrl.startsWith(base)) serverLost();
+        }
+    }
+
+    /** Apre un link nell'app giusta (se installata); altrimenti prova il Play Store o il browser. */
+    private void openExternal(Uri u, String pkg) {
+        if (pkg != null) {
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW, u).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return;
+            } catch (Exception e) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + pkg))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return;
+                } catch (Exception ignored) { }
+            }
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception e) {
+            Toast.makeText(this, "Nessuna app per aprire questo link", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -441,7 +465,14 @@ public class MainActivity extends Activity {
         public boolean isTv() { return true; }
 
         @JavascriptInterface
-        public String version() { return "0.2"; }
+        public String version() { return "0.3"; }
+
+        @JavascriptInterface
+        public void openYoutube(String id) {
+            if (id == null || !id.matches("[A-Za-z0-9_-]{6,20}")) return;
+            final Uri u = Uri.parse("https://www.youtube.com/watch?v=" + id);
+            ui.post(() -> openExternal(u, "com.google.android.youtube.tv"));
+        }
 
         @JavascriptInterface
         public void changeServer() {
