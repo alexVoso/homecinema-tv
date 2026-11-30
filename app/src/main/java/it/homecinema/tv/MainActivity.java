@@ -3,6 +3,7 @@ package it.homecinema.tv;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
@@ -139,7 +140,7 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(true);
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
-        s.setUserAgentString(s.getUserAgentString() + " HomeCinemaTV/0.3");
+        s.setUserAgentString(s.getUserAgentString() + " HomeCinemaTV/0.4");
         WebView.setWebContentsDebuggingEnabled(true);
         web.addJavascriptInterface(new Bridge(), "HCTV");
         web.setWebViewClient(new Client());
@@ -370,7 +371,7 @@ public class MainActivity extends Activity {
             if (u != null && u.getScheme() != null && u.getScheme().startsWith("http")) {
                 String host = u.getHost() == null ? "" : u.getHost().toLowerCase();
                 if (host.contains("primevideo.") || host.contains("amazon.")) {
-                    openExternal(u, "com.amazon.amazonvideo.livingroom");   // app Prime Video, senza scelta del browser
+                    launchPrime(u, null, null);   // app Prime Video, senza Play Store ne browser
                 } else if (host.contains("youtube.com") || host.equals("youtu.be")) {
                     openExternal(u, "com.google.android.youtube.tv");        // app YouTube della TV
                 } else {
@@ -403,24 +404,58 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Apre un link nell'app giusta (se installata); altrimenti prova il Play Store o il browser. */
+    private static final String PRIME_PKG = "com.amazon.amazonvideo.livingroom";
+
+    private boolean tryStart(Intent i) {
+        try {
+            if (i.resolveActivity(getPackageManager()) == null) return false;
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Apre Prime Video: prima la pagina del titolo, poi l'app aperta sulla Home. Mai il Play Store. */
+    private void launchPrime(Uri web, String asin, String title) {
+        if (asin == null && web != null) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("/(?:detail|dp|gp/video/detail)/([A-Z0-9]{10})").matcher(web.toString());
+            if (m.find()) asin = m.group(1);
+        }
+        PackageManager pm = getPackageManager();
+        boolean installed = true;
+        try { pm.getPackageInfo(PRIME_PKG, 0); } catch (Exception e) { installed = false; }
+        if (!installed) {
+            Toast.makeText(this, "App Prime Video non trovata su questa TV", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (asin != null) {
+            Intent a = new Intent(Intent.ACTION_VIEW, Uri.parse("aiv://aiv/detail?asin=" + asin)).setPackage(PRIME_PKG);
+            if (tryStart(a)) return;
+            Intent b = new Intent(Intent.ACTION_VIEW, Uri.parse("aiv://aiv/detail?asin=" + asin));
+            if (tryStart(b)) return;
+        }
+        if (web != null) {
+            Intent c = new Intent(Intent.ACTION_VIEW, web).setPackage(PRIME_PKG);
+            if (tryStart(c)) return;
+        }
+        Intent l = pm.getLeanbackLaunchIntentForPackage(PRIME_PKG);
+        if (l == null) l = pm.getLaunchIntentForPackage(PRIME_PKG);
+        if (l != null && tryStart(l)) {
+            Toast.makeText(this, title != null ? "Cerca in Prime Video: " + title : "Prime Video aperto", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "Impossibile aprire Prime Video", Toast.LENGTH_LONG).show();
+    }
+
+    /** Apre un link nell'app giusta (se installata); altrimenti nel browser. Mai il Play Store. */
     private void openExternal(Uri u, String pkg) {
         if (pkg != null) {
-            try {
-                Intent i = new Intent(Intent.ACTION_VIEW, u).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(i);
-                return;
-            } catch (Exception e) {
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + pkg))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                    return;
-                } catch (Exception ignored) { }
-            }
+            Intent i = new Intent(Intent.ACTION_VIEW, u).setPackage(pkg);
+            if (tryStart(i)) return;
         }
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        } catch (Exception e) {
+        if (!tryStart(new Intent(Intent.ACTION_VIEW, u))) {
             Toast.makeText(this, "Nessuna app per aprire questo link", Toast.LENGTH_LONG).show();
         }
     }
@@ -465,13 +500,21 @@ public class MainActivity extends Activity {
         public boolean isTv() { return true; }
 
         @JavascriptInterface
-        public String version() { return "0.3"; }
+        public String version() { return "0.4"; }
 
         @JavascriptInterface
         public void openYoutube(String id) {
             if (id == null || !id.matches("[A-Za-z0-9_-]{6,20}")) return;
             final Uri u = Uri.parse("https://www.youtube.com/watch?v=" + id);
             ui.post(() -> openExternal(u, "com.google.android.youtube.tv"));
+        }
+
+        @JavascriptInterface
+        public void openPrime(String url, String asin, String title) {
+            final Uri u = (url != null && url.startsWith("http")) ? Uri.parse(url) : null;
+            final String a = (asin != null && asin.matches("[A-Z0-9]{10}")) ? asin : null;
+            final String t = title;
+            ui.post(() -> launchPrime(u, a, t));
         }
 
         @JavascriptInterface
