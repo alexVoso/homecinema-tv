@@ -89,7 +89,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (web != null) web.onResume();
+        if (web != null) {
+            web.onResume();
+            web.resumeTimers();
+            if (pageOk && web.getVisibility() == View.VISIBLE) {
+                web.requestFocus();
+                ui.postDelayed(() -> { if (web != null) { web.requestFocus(); web.evaluateJavascript("window.__tvResume&&window.__tvResume()", null); } }, 400);
+            }
+        }
     }
 
     @Override
@@ -140,7 +147,7 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(true);
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
-        s.setUserAgentString(s.getUserAgentString() + " HomeCinemaTV/0.4");
+        s.setUserAgentString(s.getUserAgentString() + " HomeCinemaTV/0.5");
         WebView.setWebContentsDebuggingEnabled(true);
         web.addJavascriptInterface(new Bridge(), "HCTV");
         web.setWebViewClient(new Client());
@@ -500,7 +507,7 @@ public class MainActivity extends Activity {
         public boolean isTv() { return true; }
 
         @JavascriptInterface
-        public String version() { return "0.4"; }
+        public String version() { return "0.5"; }
 
         @JavascriptInterface
         public void openYoutube(String id) {
