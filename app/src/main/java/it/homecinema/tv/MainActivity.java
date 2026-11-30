@@ -135,8 +135,11 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        s.setUseWideViewPort(true);          // la pagina sceglie la larghezza (modalita' TV)
         s.setLoadWithOverviewMode(true);
-        s.setUserAgentString(s.getUserAgentString() + " HomeCinemaTV/0.1");
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setUserAgentString(s.getUserAgentString() + " HomeCinemaTV/0.2");
         WebView.setWebContentsDebuggingEnabled(true);
         web.addJavascriptInterface(new Bridge(), "HCTV");
         web.setWebViewClient(new Client());
@@ -438,7 +441,7 @@ public class MainActivity extends Activity {
         public boolean isTv() { return true; }
 
         @JavascriptInterface
-        public String version() { return "0.1"; }
+        public String version() { return "0.2"; }
 
         @JavascriptInterface
         public void changeServer() {
