@@ -8,6 +8,8 @@
     <queries>
         <package android:name="com.amazon.amazonvideo.livingroom" />
         <package android:name="com.google.android.youtube.tv" />
+        <package android:name="com.amazon.avod.thirdpartyclient" />
+        <package android:name="com.google.android.youtube" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="aiv" />
@@ -36,7 +38,6 @@
             android:exported="true"
             android:banner="@drawable/banner"
             android:launchMode="singleTask"
-            android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode|smallestScreenSize|screenLayout|density">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
