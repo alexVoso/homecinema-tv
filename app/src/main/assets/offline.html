@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Scaricati</title>
+<style>
+  :root { --bg:#141c2e; --surf:#1b263c; --card:#212e48; --acc:#38bdf8; --mut:#aab7cc; --line:rgba(255,255,255,.09); }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+  html, body { background: var(--bg); color: #fff; min-height: 100%; }
+  body { padding: 16px 14px 40px; }
+  .top { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+  h1 { font-size: 24px; flex: 1; }
+  button { font: inherit; color: #fff; background: #2c3b5a; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; font-weight: 600; }
+  button:active { background: #3a4d75; }
+  .sub { color: var(--mut); font-size: 13px; margin: 4px 0 14px; }
+  .bar { height: 6px; border-radius: 4px; background: #0d1422; overflow: hidden; margin-bottom: 8px; }
+  .bar > i { display: block; height: 100%; background: linear-gradient(90deg, #0284c7, var(--acc)); }
+  label.opt { display: flex; align-items: center; gap: 8px; color: var(--mut); font-size: 14px; margin: 10px 0 6px; }
+  h2 { font-size: 15px; letter-spacing: .5px; text-transform: uppercase; color: var(--mut); margin: 22px 0 10px; }
+  .item { display: flex; gap: 12px; background: var(--surf); border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin-bottom: 10px; align-items: center; }
+  .item img, .item .ph { width: 64px; height: 96px; border-radius: 8px; object-fit: cover; background: #0d1422; flex: none; }
+  .item .tx { flex: 1; min-width: 0; }
+  .item .t { font-weight: 700; font-size: 16px; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .item .m { color: var(--mut); font-size: 12.5px; margin-top: 4px; }
+  .item .pg { height: 3px; background: #0d1422; border-radius: 2px; margin-top: 8px; overflow: hidden; }
+  .item .pg > i { display: block; height: 100%; background: var(--acc); }
+  .item .play { background: #fff; color: #0b1220; border: 0; width: 46px; height: 46px; border-radius: 50%; font-size: 18px; padding: 0; flex: none; }
+  .item .del { background: transparent; border: 0; font-size: 20px; padding: 8px; flex: none; opacity: .8; }
+  .empty { text-align: center; color: var(--mut); line-height: 1.7; padding: 60px 10px; }
+  #pl { position: fixed; inset: 0; background: #000; z-index: 50; display: none; }
+  #pl video { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; object-fit: contain; }
+  #pl .hd { position: absolute; top: 0; left: 0; right: 0; padding: 10px 12px; display: flex; gap: 10px; align-items: center; background: linear-gradient(#000a, transparent); z-index: 2; transition: opacity .25s; }
+  #pl .hd b { flex: 1; font-size: 15px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #pl.hide .hd { opacity: 0; pointer-events: none; }
+  #dlg { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: none; align-items: center; justify-content: center; z-index: 60; padding: 20px; }
+  #dlg .bx { background: #101826; border-radius: 14px; padding: 20px; width: min(420px, 100%); line-height: 1.5; }
+  #dlg .bx .b { display: flex; gap: 10px; margin-top: 16px; justify-content: flex-end; }
+</style>
+</head>
+<body>
+  <div class="top"><h1>📥 Scaricati</h1><button id="back">← App online</button></div>
+  <div class="sub" id="space"></div>
+  <div class="bar"><i id="bar" style="width:0"></i></div>
+  <label class="opt"><input type="checkbox" id="auto"> Elimina automaticamente i titoli dopo averli visti</label>
+  <div id="list"></div>
+
+  <div id="pl"><div class="hd"><button id="pclose">✕</button><b id="ptitle"></b></div><video id="vid" controls playsinline></video></div>
+  <div id="dlg"><div class="bx"><div id="dtx"></div><div class="b"><button id="dno">Tieni</button><button id="dyes" style="background:#dc2626">Elimina</button></div></div></div>
+
+<script>
+(function () {
+  var H = window.HCTV, $ = function (id) { return document.getElementById(id); };
+  var dir = '', items = [], cur = null;
+  function lsGet(k, d) { try { var v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function fmtSize(b) { return b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB'; }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+  function load() {
+    try { items = JSON.parse(H.dlList() || '[]'); } catch (e) { items = []; }
+    try { dir = H.dlDir(); } catch (e) { dir = ''; }
+    items.sort(function (a, b) { return (b.added || 0) - (a.added || 0); });
+    var used = items.reduce(function (s, x) { return s + (x.bytes || 0); }, 0), free = 0;
+    try { free = parseFloat(H.dlFree()) || 0; } catch (e) {}
+    $('space').textContent = items.length ? (items.length + (items.length === 1 ? ' titolo' : ' titoli') + ' · ' + fmtSize(used) + ' usati · ' + fmtSize(free) + ' liberi sul telefono') : (fmtSize(free) + ' liberi sul telefono');
+    $('bar').style.width = (free + used > 0 ? Math.min(100, used / (used + free) * 100) : 0) + '%';
+    render();
+  }
+  function pos(id) { var p = parseFloat(lsGet('hcoff_pos_' + id, '0')) || 0, d = parseFloat(lsGet('hcoff_dur_' + id, '0')) || 0; return { p: p, d: d }; }
+  function card(x) {
+    var ps = pos(x.id), pct = ps.d > 0 ? Math.min(100, Math.round(ps.p / ps.d * 100)) : 0;
+    var d = document.createElement('div'); d.className = 'item';
+    d.innerHTML = (x.poster ? '<img src="' + esc(dir + x.id + '.jpg') + '" onerror="this.style.visibility=\'hidden\'">' : '<div class="ph"></div>') +
+      '<div class="tx"><div class="t">' + esc(x.label || x.title) + '</div><div class="m">' + fmtSize(x.bytes || 0) + (x.hasSub ? ' · sottotitoli' : '') + (pct > 3 ? ' · visto ' + pct + '%' : '') + '</div>' + (pct > 3 ? '<div class="pg"><i style="width:' + pct + '%"></i></div>' : '') + '</div>' +
+      '<button class="play">▶</button><button class="del" aria-label="Elimina">🗑</button>';
+    d.querySelector('.play').onclick = function () { play(x); };
+    d.querySelector('.tx').onclick = function () { play(x); };
+    d.querySelector('.del').onclick = function () { ask('Eliminare «' + (x.label || x.title) + '» dal telefono?', function () { remove(x); }); };
+    return d;
+  }
+  function render() {
+    var box = $('list'); box.innerHTML = '';
+    if (!items.length) { box.innerHTML = '<div class="empty">Nessun titolo scaricato.<br>Nell\'app online apri un film o una puntata e premi «⬇ Scarica».</div>'; return; }
+    var films = items.filter(function (x) { return !x.series; }), groups = {};
+    items.filter(function (x) { return x.series; }).forEach(function (x) { (groups[x.series] = groups[x.series] || []).push(x); });
+    if (films.length) { var h = document.createElement('h2'); h.textContent = 'Film'; box.appendChild(h); films.forEach(function (x) { box.appendChild(card(x)); }); }
+    Object.keys(groups).forEach(function (s) {
+      var h = document.createElement('h2'); h.textContent = s; box.appendChild(h);
+      groups[s].sort(function (a, b) { return String(a.label).localeCompare(String(b.label), undefined, { numeric: true }); }).forEach(function (x) { box.appendChild(card(x)); });
+    });
+  }
+  function remove(x) { try { H.dlDelete(x.id); } catch (e) {} ['pos_', 'dur_'].forEach(function (k) { try { localStorage.removeItem('hcoff_' + k + x.id); } catch (e) {} }); load(); }
+  var askCb = null;
+  function ask(t, yes) { $('dtx').textContent = t; askCb = yes; $('dlg').style.display = 'flex'; }
+  $('dno').onclick = function () { $('dlg').style.display = 'none'; askCb = null; };
+  $('dyes').onclick = function () { $('dlg').style.display = 'none'; var f = askCb; askCb = null; if (f) f(); };
+
+  var v = $('vid'), lastSave = 0, hideT = null;
+  function play(x) {
+    cur = x; var pl = $('pl');
+    $('ptitle').textContent = x.label || x.title;
+    while (v.firstChild) v.removeChild(v.firstChild);
+    v.src = dir + x.id + '.mp4';
+    if (x.hasSub) { var t = document.createElement('track'); t.kind = 'subtitles'; t.label = 'Sottotitoli'; t.srclang = 'it'; t.src = dir + x.id + '.vtt'; t.default = true; v.appendChild(t); }
+    pl.style.display = 'block'; pl.classList.remove('hide');
+    var ps = pos(x.id), start = (ps.p > 15 && (!ps.d || ps.p < ps.d - 40)) ? ps.p : 0;
+    v.onloadedmetadata = function () { lsSet('hcoff_dur_' + x.id, String(v.duration || 0)); if (start) { try { v.currentTime = start; } catch (e) {} } };
+    v.play().catch(function () {});
+    bump();
+  }
+  function bump() { var pl = $('pl'); pl.classList.remove('hide'); clearTimeout(hideT); hideT = setTimeout(function () { if (!v.paused) pl.classList.add('hide'); }, 3200); }
+  $('pl').addEventListener('touchstart', bump, { passive: true });
+  v.addEventListener('pause', function () { saveNow(); $('pl').classList.remove('hide'); });
+  v.addEventListener('play', bump);
+  function saveNow() { if (cur && v.currentTime > 0) { lsSet('hcoff_pos_' + cur.id, String(v.currentTime)); if (v.duration) lsSet('hcoff_dur_' + cur.id, String(v.duration)); } }
+  v.addEventListener('timeupdate', function () { var n = Date.now(); if (n - lastSave > 4000) { lastSave = n; saveNow(); } });
+  v.addEventListener('ended', function () {
+    var x = cur; if (!x) return;
+    lsSet('hcoff_pos_' + x.id, '0'); closePlayer();
+    if (lsGet('hcoff_auto', '0') === '1') remove(x);
+    else ask('Hai finito «' + (x.label || x.title) + '». Eliminarlo dal telefono per liberare spazio?', function () { remove(x); });
+  });
+  function closePlayer() { saveNow(); try { v.pause(); } catch (e) {} v.removeAttribute('src'); v.load(); $('pl').style.display = 'none'; cur = null; load(); }
+  $('pclose').onclick = closePlayer;
+  $('back').onclick = function () { try { H.openOnline(); } catch (e) {} };
+  $('auto').checked = lsGet('hcoff_auto', '0') === '1';
+  $('auto').onchange = function () { lsSet('hcoff_auto', this.checked ? '1' : '0'); };
+  // tasto Indietro di Android: chiude prima finestra/lettore, poi torna all'app online
+  window.__tvBack = function () {
+    if ($('dlg').style.display === 'flex') { $('dno').click(); return true; }
+    if ($('pl').style.display === 'block') { closePlayer(); return true; }
+    try { H.openOnline(); } catch (e) {}
+    return true;
+  };
+  load();
+})();
+</script>
+</body>
+</html>
