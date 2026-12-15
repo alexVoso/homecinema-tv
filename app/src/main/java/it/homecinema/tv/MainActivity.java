@@ -31,7 +31,13 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.concurrent.ConcurrentHashMap;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import java.net.Inet4Address;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
@@ -70,6 +76,11 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private String base = null;
     private boolean pageOk = false;
+    private final ConcurrentHashMap<String, long[]> dlState = new ConcurrentHashMap<>();   // job -> {stato(0 in corso,1 finito,2 errore,3 annullato), scaricati, totale}
+    private final ExecutorService dlPool = Executors.newFixedThreadPool(2);
+    private Button btnDl;
+    // indirizzo privato su Tailscale (Tailscale Serve): funziona da qualsiasi rete, senza scrivere niente
+    private static final String DEFAULT_REMOTE = "https://laptop.tail1d7e77.ts.net:8443";
     private boolean tv = true;   // true: Android TV / Google TV (telecomando); false: telefono o tablet (touch)
     private long lastBack = 0;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -165,9 +176,11 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setUseWideViewPort(true);          // la pagina sceglie la larghezza (modalita' TV)
         s.setLoadWithOverviewMode(true);
+        s.setAllowFileAccess(true);   // pagina «Scaricati» (offline) legge i file nel telefono
+        s.setAllowUniversalAccessFromFileURLs(true);
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
-        s.setUserAgentString(s.getUserAgentString() + (tv ? " HomeCinemaTV/0.8" : " HomeCinemaPhone/0.8"));
+        s.setUserAgentString(s.getUserAgentString() + (tv ? " HomeCinemaTV/0.92" : " HomeCinemaPhone/0.92"));
         WebView.setWebContentsDebuggingEnabled(true);
         web.addJavascriptInterface(new Bridge(), "HCTV");
         web.setWebViewClient(new Client());
@@ -215,8 +228,13 @@ public class MainActivity extends Activity {
         btnGo.setText("Connetti");
         btnScan = new Button(this);
         btnScan.setText("Cerca di nuovo");
+        btnDl = new Button(this);
+        btnDl.setText("Scaricati");
+        btnDl.setVisibility(View.GONE);
+        btnDl.setOnClickListener(v -> openDownloadsPage());
         row.addView(btnGo);
         row.addView(btnScan);
+        row.addView(btnDl);
         panel.addView(row);
 
         btnGo.setOnClickListener(v -> connectManual());
@@ -234,6 +252,7 @@ public class MainActivity extends Activity {
         input.setVisibility(View.GONE);
         btnGo.setVisibility(View.GONE);
         btnScan.setVisibility(View.GONE);
+        btnDl.setVisibility(View.GONE);
     }
 
     private void showManual(String msg) {
@@ -242,6 +261,9 @@ public class MainActivity extends Activity {
         input.setVisibility(View.VISIBLE);
         btnGo.setVisibility(View.VISIBLE);
         btnScan.setVisibility(View.VISIBLE);
+        btnDl.setVisibility(!tv && dlCount() > 0 ? View.VISIBLE : View.GONE);   // senza rete: si possono guardare i titoli scaricati
+        List<String> sv = savedAddrs();
+        if (sv.size() > 1) status.setText(msg + "\n\nIndirizzi usati: " + android.text.TextUtils.join("  ·  ", sv).replace("http://", ""));
         String saved = prefs.getString("base", null);
         if (saved != null && input.getText().length() == 0) {
             input.setText(saved.replace("http://", "").replace(":" + PORT, ""));
@@ -263,18 +285,18 @@ public class MainActivity extends Activity {
     private void connect(final boolean forceScan) {
         showSearching("Cerco Home Cinema sulla rete…");
         new Thread(() -> {
-            String saved = prefs.getString("base", null);
-            String found = null;
-            if (!forceScan && saved != null && ping(saved)) found = saved;
+            // 1) tutti gli indirizzi gia' usati (casa, Tailscale...) provati insieme; 2) ricerca nella rete locale
+            String found = pingAny(savedAddrs());
             if (found == null) found = scan();
             final String f = found;
             ui.post(() -> {
                 if (f != null) {
-                    prefs.edit().putString("base", f).apply();
+                    rememberAddr(f);
                     openBase(f);
                 } else {
-                    showManual("Non ho trovato Home Cinema. Controlla che il PC sia acceso e Docker avviato, "
-                            + "poi riprova oppure scrivi qui l'indirizzo del PC.");
+                    showManual("Non ho trovato Home Cinema. Controlla che il PC sia acceso e Docker avviato. "
+                            + "Fuori casa serve Tailscale (indirizzo che inizia con 100.). "
+                            + (!tv && dlCount() > 0 ? "I titoli scaricati si guardano anche senza rete: tocca Scaricati." : "Riprova oppure scrivi qui l'indirizzo del PC."));
                 }
             });
         }).start();
@@ -288,14 +310,14 @@ public class MainActivity extends Activity {
         }
         if (!t.startsWith("http")) t = "http://" + t;
         String hostPart = t.substring(t.indexOf("//") + 2);
-        if (!hostPart.contains(":")) t = t + ":" + PORT;
+        if (!hostPart.contains(":") && !t.startsWith("https")) t = t + ":" + PORT;
         final String cand = t;
         showSearching("Mi collego a " + cand + " …");
         new Thread(() -> {
             final boolean ok = ping(cand);
             ui.post(() -> {
                 if (ok) {
-                    prefs.edit().putString("base", cand).apply();
+                    rememberAddr(cand);
                     openBase(cand);
                 } else {
                     showManual("Nessuna risposta da " + cand + ". Controlla l'indirizzo e che Home Cinema sia avviato.");
@@ -309,7 +331,7 @@ public class MainActivity extends Activity {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(b + "/api/profiles").openConnection();
-            c.setConnectTimeout(1200);
+            c.setConnectTimeout(2500);
             c.setReadTimeout(2500);
             if (c.getResponseCode() != 200) return false;
             InputStream in = c.getInputStream();
@@ -322,6 +344,46 @@ public class MainActivity extends Activity {
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    // ------------------------------------------------------------ indirizzi ricordati
+
+    private List<String> savedAddrs() {
+        List<String> out = new ArrayList<>();
+        try {
+            JSONArray a = new JSONArray(prefs.getString("addrs", "[]"));
+            for (int i = 0; i < a.length(); i++) out.add(a.getString(i));
+        } catch (Exception ignored) { }
+        String b = prefs.getString("base", null);
+        if (b != null && !out.contains(b)) out.add(b);
+        if (!out.contains(DEFAULT_REMOTE)) out.add(DEFAULT_REMOTE);
+        return out;
+    }
+
+    private void rememberAddr(String b) {
+        List<String> l = savedAddrs();
+        l.remove(b);
+        l.add(0, b);
+        while (l.size() > 4) l.remove(l.size() - 1);
+        JSONArray a = new JSONArray();
+        for (String x : l) a.put(x);
+        prefs.edit().putString("addrs", a.toString()).putString("base", b).apply();
+    }
+
+    /** Prova insieme tutti gli indirizzi ricordati: vince il primo della lista che risponde. */
+    private String pingAny(final List<String> list) {
+        if (list.isEmpty()) return null;
+        final String[] res = new String[list.size()];
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(list.size());
+        for (int i = 0; i < list.size(); i++) {
+            final int k = i;
+            new Thread(() -> {
+                try { if (ping(list.get(k))) res[k] = list.get(k); } finally { latch.countDown(); }
+            }).start();
+        }
+        try { latch.await(4, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+        for (String r : res) if (r != null) return r;
+        return null;
     }
 
     private boolean portOpen(String host, int port, int timeoutMs) {
@@ -524,13 +586,167 @@ public class MainActivity extends Activity {
         }
     }
 
+        // ------------------------------------------------------------ download per guardare senza rete
+
+    private File dlDir() {
+        File d = new File(getFilesDir(), "dl");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    private int dlCount() {
+        File[] f = dlDir().listFiles((dir, n) -> n.endsWith(".mp4"));
+        return f == null ? 0 : f.length;
+    }
+
+    private void openDownloadsPage() {
+        panel.setVisibility(View.GONE);
+        web.setVisibility(View.VISIBLE);
+        web.loadUrl("file:///android_asset/offline.html");
+        web.requestFocus();
+    }
+
+    private HttpURLConnection dlOpen(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(30000);
+        return c;
+    }
+
+    private void dlCopy(String url, File dest, long[] st, boolean track) throws Exception {
+        HttpURLConnection c = dlOpen(url);
+        try {
+            if (c.getResponseCode() != 200) throw new Exception("HTTP " + c.getResponseCode());
+            if (track) st[2] = c.getContentLengthLong();
+            InputStream in = c.getInputStream();
+            OutputStream out = new FileOutputStream(dest);
+            try {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    if (st[0] == 3) throw new Exception("annullato");
+                    out.write(buf, 0, n);
+                    if (track) st[1] += n;
+                }
+            } finally {
+                try { out.close(); } catch (Exception ignored) { }
+                try { in.close(); } catch (Exception ignored) { }
+            }
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private void dlRun(final String job, final String fileUrl, final String subUrl, final String metaJson) {
+        final long[] st = new long[]{0, 0, 0};
+        dlState.put(job, st);
+        dlPool.submit(() -> {
+            File dir = dlDir();
+            File part = new File(dir, job + ".part");
+            File out = new File(dir, job + ".mp4");
+            try {
+                dlCopy(fileUrl, part, st, true);
+                if (!part.renameTo(out)) throw new Exception("impossibile salvare il file");
+                JSONObject meta = new JSONObject(metaJson);
+                boolean hasSub = false;
+                if (subUrl != null && subUrl.length() > 5) {
+                    try { dlCopy(subUrl, new File(dir, job + ".vtt"), new long[]{0, 0, 0}, false); hasSub = true; } catch (Exception ignored) { }
+                }
+                String poster = meta.optString("poster", "");
+                if (poster.startsWith("http")) {
+                    try { dlCopy(poster, new File(dir, job + ".jpg"), new long[]{0, 0, 0}, false); } catch (Exception e) { meta.put("poster", ""); }
+                }
+                meta.put("id", job);
+                meta.put("hasSub", hasSub);
+                meta.put("added", System.currentTimeMillis());
+                FileOutputStream fo = new FileOutputStream(new File(dir, job + ".json"));
+                fo.write(meta.toString().getBytes("UTF-8"));
+                fo.close();
+                try { HttpURLConnection c = dlOpen(base + "/api/dl/done/" + job); c.getResponseCode(); c.disconnect(); } catch (Exception ignored) { }
+                st[0] = 1;
+            } catch (Exception e) {
+                if (st[0] != 3) st[0] = 2;
+                part.delete();
+                out.delete();
+                if (st[0] == 3) {
+                    try { HttpURLConnection c = dlOpen(base + "/api/dl/done/" + job); c.getResponseCode(); c.disconnect(); } catch (Exception ignored) { }
+                }
+            }
+        });
+    }
+
+    private void dlDeleteFiles(String id) {
+        if (id == null || !id.matches("[A-Za-z0-9]{6,40}")) return;
+        File dir = dlDir();
+        for (String ext : new String[]{".mp4", ".vtt", ".jpg", ".json", ".part"}) new File(dir, id + ext).delete();
+        dlState.remove(id);
+    }
+
+    private String dlListJson() {
+        JSONArray arr = new JSONArray();
+        File[] js = dlDir().listFiles((dir, n) -> n.endsWith(".json"));
+        if (js != null) for (File j : js) {
+            try {
+                String id = j.getName().replace(".json", "");
+                File mp4 = new File(dlDir(), id + ".mp4");
+                if (!mp4.exists()) { j.delete(); continue; }
+                java.io.FileInputStream fi = new java.io.FileInputStream(j);
+                byte[] b = new byte[(int) j.length()];
+                int off = 0, n;
+                while (off < b.length && (n = fi.read(b, off, b.length - off)) > 0) off += n;
+                fi.close();
+                JSONObject o = new JSONObject(new String(b, "UTF-8"));
+                o.put("bytes", mp4.length());
+                arr.put(o);
+            } catch (Exception ignored) { }
+        }
+        return arr.toString();
+    }
+
     /** Ponte per la pagina web (usato nella fase 2: modalita' TV). */
     private class Bridge {
         @JavascriptInterface
         public boolean isTv() { return tv; }
 
+                @JavascriptInterface
+        public void dlStart(String job, String fileUrl, String subUrl, String metaJson) {
+            if (job == null || !job.matches("[A-Za-z0-9]{6,40}")) return;
+            dlRun(job, fileUrl, subUrl, metaJson);
+        }
+
         @JavascriptInterface
-        public String version() { return "0.8"; }
+        public String dlProgress(String job) {
+            long[] st = dlState.get(job);
+            if (st == null) return "{\"state\":-1,\"done\":0,\"total\":0}";
+            return "{\"state\":" + st[0] + ",\"done\":" + st[1] + ",\"total\":" + st[2] + "}";
+        }
+
+        @JavascriptInterface
+        public void dlCancel(String job) {
+            long[] st = dlState.get(job);
+            if (st != null && st[0] == 0) st[0] = 3;
+        }
+
+        @JavascriptInterface
+        public String dlList() { return dlListJson(); }
+
+        @JavascriptInterface
+        public String dlDir() { return "file://" + MainActivity.this.dlDir().getAbsolutePath() + "/"; }
+
+        @JavascriptInterface
+        public void dlDelete(String id) { dlDeleteFiles(id); }
+
+        @JavascriptInterface
+        public String dlFree() { return String.valueOf(MainActivity.this.dlDir().getUsableSpace()); }
+
+        @JavascriptInterface
+        public void openDownloads() { ui.post(() -> openDownloadsPage()); }
+
+        @JavascriptInterface
+        public void openOnline() { ui.post(() -> connect(false)); }
+
+        @JavascriptInterface
+        public String version() { return "0.92"; }
 
         @JavascriptInterface
         public void openYoutube(String id) {
