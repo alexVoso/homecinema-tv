@@ -70,6 +70,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private String base = null;
     private boolean pageOk = false;
+    private boolean tv = true;   // true: Android TV / Google TV (telecomando); false: telefono o tablet (touch)
     private long lastBack = 0;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
@@ -80,6 +81,12 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences("hc", MODE_PRIVATE);
+        android.app.UiModeManager um = (android.app.UiModeManager) getSystemService(UI_MODE_SERVICE);
+        tv = (um != null && um.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION)
+                || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
+        // TV: sempre orizzontale; telefono/tablet: segue la rotazione
+        setRequestedOrientation(tv ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
         buildUi();
         setContentView(root);
         hideSystemUi();
@@ -94,9 +101,15 @@ public class MainActivity extends Activity {
             web.resumeTimers();
             if (pageOk && web.getVisibility() == View.VISIBLE) {
                 web.requestFocus();
-                ui.postDelayed(() -> { if (web != null) { web.requestFocus(); web.evaluateJavascript("window.__tvResume&&window.__tvResume()", null); } }, 400);
+                ui.postDelayed(() -> { if (web != null) { web.requestFocus(); if (tv) web.evaluateJavascript("window.__tvResume&&window.__tvResume()", null); } }, 400);
             }
         }
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        hideSystemUi();
     }
 
     @Override
@@ -113,6 +126,13 @@ public class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private void hideSystemUi() {
+        if (!tv && getResources().getConfiguration().orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+            // telefono in verticale: barra di stato visibile, colori dell'app
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+            getWindow().setStatusBarColor(0xFF141C2E);
+            getWindow().setNavigationBarColor(0xFF0F1727);
+            return;
+        }
         getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                         | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
@@ -147,7 +167,7 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(true);
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
-        s.setUserAgentString(s.getUserAgentString() + " HomeCinemaTV/0.6");
+        s.setUserAgentString(s.getUserAgentString() + (tv ? " HomeCinemaTV/0.8" : " HomeCinemaPhone/0.8"));
         WebView.setWebContentsDebuggingEnabled(true);
         web.addJavascriptInterface(new Bridge(), "HCTV");
         web.setWebViewClient(new Client());
@@ -234,7 +254,7 @@ public class MainActivity extends Activity {
         pageOk = true;
         panel.setVisibility(View.GONE);
         web.setVisibility(View.VISIBLE);
-        web.loadUrl(b + "/");
+        web.loadUrl(b + "/?t=" + System.currentTimeMillis());
         web.requestFocus();
     }
 
@@ -380,7 +400,7 @@ public class MainActivity extends Activity {
                 if (host.contains("primevideo.") || host.contains("amazon.")) {
                     launchPrime(u, null, null);   // app Prime Video, senza Play Store ne browser
                 } else if (host.contains("youtube.com") || host.equals("youtu.be")) {
-                    openExternal(u, "com.google.android.youtube.tv");        // app YouTube della TV
+                    openExternal(u, youtubePkg());        // app YouTube della TV
                 } else {
                     openExternal(u, null);
                 }
@@ -411,7 +431,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static final String PRIME_PKG = "com.amazon.amazonvideo.livingroom";
+    private static final String PRIME_PKG_TV = "com.amazon.amazonvideo.livingroom";
+    private static final String PRIME_PKG_PHONE = "com.amazon.avod.thirdpartyclient";
+    private String primePkg() { return tv ? PRIME_PKG_TV : PRIME_PKG_PHONE; }
+    private String youtubePkg() { return tv ? "com.google.android.youtube.tv" : "com.google.android.youtube"; }
 
     private boolean tryStart(Intent i) {
         try {
@@ -432,23 +455,23 @@ public class MainActivity extends Activity {
         }
         PackageManager pm = getPackageManager();
         boolean installed = true;
-        try { pm.getPackageInfo(PRIME_PKG, 0); } catch (Exception e) { installed = false; }
+        try { pm.getPackageInfo(primePkg(), 0); } catch (Exception e) { installed = false; }
         if (!installed) {
-            Toast.makeText(this, "App Prime Video non trovata su questa TV", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, tv ? "App Prime Video non trovata su questa TV" : "App Prime Video non trovata su questo telefono", Toast.LENGTH_LONG).show();
             return;
         }
         if (asin != null) {
-            Intent a = new Intent(Intent.ACTION_VIEW, Uri.parse("aiv://aiv/detail?asin=" + asin)).setPackage(PRIME_PKG);
+            Intent a = new Intent(Intent.ACTION_VIEW, Uri.parse("aiv://aiv/detail?asin=" + asin)).setPackage(primePkg());
             if (tryStart(a)) return;
             Intent b = new Intent(Intent.ACTION_VIEW, Uri.parse("aiv://aiv/detail?asin=" + asin));
             if (tryStart(b)) return;
         }
         if (web != null) {
-            Intent c = new Intent(Intent.ACTION_VIEW, web).setPackage(PRIME_PKG);
+            Intent c = new Intent(Intent.ACTION_VIEW, web).setPackage(primePkg());
             if (tryStart(c)) return;
         }
-        Intent l = pm.getLeanbackLaunchIntentForPackage(PRIME_PKG);
-        if (l == null) l = pm.getLaunchIntentForPackage(PRIME_PKG);
+        Intent l = pm.getLeanbackLaunchIntentForPackage(primePkg());
+        if (l == null) l = pm.getLaunchIntentForPackage(primePkg());
         if (l != null && tryStart(l)) {
             Toast.makeText(this, title != null ? "Cerca in Prime Video: " + title : "Prime Video aperto", Toast.LENGTH_LONG).show();
             return;
@@ -504,16 +527,16 @@ public class MainActivity extends Activity {
     /** Ponte per la pagina web (usato nella fase 2: modalita' TV). */
     private class Bridge {
         @JavascriptInterface
-        public boolean isTv() { return true; }
+        public boolean isTv() { return tv; }
 
         @JavascriptInterface
-        public String version() { return "0.6"; }
+        public String version() { return "0.8"; }
 
         @JavascriptInterface
         public void openYoutube(String id) {
             if (id == null || !id.matches("[A-Za-z0-9_-]{6,20}")) return;
             final Uri u = Uri.parse("https://www.youtube.com/watch?v=" + id);
-            ui.post(() -> openExternal(u, "com.google.android.youtube.tv"));
+            ui.post(() -> openExternal(u, youtubePkg()));
         }
 
         @JavascriptInterface
